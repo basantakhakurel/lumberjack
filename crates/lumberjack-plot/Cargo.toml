@@ -1,0 +1,16 @@
+[package]
+name = "lumberjack-plot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Figures for Lumberjack, exported as SVG, PNG or PDF"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+epaint_default_fonts = "0.36"
+resvg = "0.45"
+svg2pdf = "0.13"
+ttf-parser = "0.25.1"
