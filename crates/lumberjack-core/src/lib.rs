@@ -3,6 +3,8 @@
 //! This crate has no GUI dependencies so it can be shared by the desktop app,
 //! the command-line tool, and (later) Python/R bindings.
 
+pub mod diagnostics;
+pub mod ecdf;
 pub mod ess;
 pub mod kde;
 pub mod log;

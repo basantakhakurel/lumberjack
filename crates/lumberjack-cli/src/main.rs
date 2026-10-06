@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use lumberjack_core::diagnostics::convergence;
 use lumberjack_core::{Burnin, NumericSummary, TraceLog};
 use rayon::prelude::*;
 
@@ -15,7 +16,11 @@ macro_rules! out {
 }
 
 #[derive(Parser)]
-#[command(name = "lumberjack-cli", version, about = "MCMC trace summaries")]
+#[command(
+    name = "lumberjack-cli",
+    version,
+    about = "MCMC trace summaries and convergence diagnostics"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -23,7 +28,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Summary statistics per trace (mean, HPD, ESS, …).
+    /// Summary statistics per trace (mean, HPD, ESS, …), plus R̂ and
+    /// bulk/tail ESS across files when more than one is given.
     Summary {
         files: Vec<PathBuf>,
         /// Burn-in as a percentage of the final state ("10%") or a state number ("5000000").
@@ -190,4 +196,48 @@ fn summary(o: &mut String, logs: &[TraceLog], burnin: Burnin, tsv: bool) {
             .collect();
         print_table(o, &header, &rows, tsv);
     }
+
+    if logs.len() > 1 {
+        print_multichain(o, logs, burnin, tsv);
+    }
+}
+
+fn print_multichain(o: &mut String, logs: &[TraceLog], burnin: Burnin, tsv: bool) {
+    let starts: Vec<usize> = logs.iter().map(|l| l.burnin_index(burnin)).collect();
+    let chains_for = |name: &str| -> Option<Vec<&[f64]>> {
+        logs.iter()
+            .zip(&starts)
+            .map(|(l, &s)| l.trace(name).and_then(|t| t.numeric()).map(|x| &x[s..]))
+            .collect()
+    };
+    let rows: Vec<Vec<String>> = logs[0]
+        .traces
+        .par_iter()
+        .filter_map(|t| chains_for(&t.name).map(|c| (t, c)))
+        .map(|(t, chains)| {
+            let c = convergence(&chains);
+            let fmt = |v| num(v, tsv);
+            let flag = if !tsv && c.rhat > 1.01 { " *" } else { "" };
+            vec![
+                t.name.clone(),
+                format!("{}{flag}", fmt(c.rhat)),
+                fmt(c.ess_bulk),
+                fmt(c.ess_tail),
+            ]
+        })
+        .collect();
+    out!(o);
+    if !tsv {
+        out!(
+            o,
+            "Across {} chains (rank-normalized; * marks R̂ > 1.01)",
+            logs.len()
+        );
+    }
+    print_table(
+        o,
+        &["statistic", "Rhat", "ESS_bulk", "ESS_tail"],
+        &rows,
+        tsv,
+    );
 }
