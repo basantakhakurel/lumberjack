@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use lumberjack_core::convenience::{self, Settings};
 use lumberjack_core::diagnostics::convergence;
 use lumberjack_core::{Burnin, NumericSummary, TraceLog, TreeSample};
 use lumberjack_core::{splitfreq, trees};
@@ -41,6 +42,33 @@ enum Command {
         /// Tab-separated output for scripting.
         #[arg(long)]
         tsv: bool,
+    },
+    /// Convergence assessment following Fabreti & Höhna (2022) / `convenience`.
+    ///
+    /// Accepts parameter logs, tree files, or both; a log and a tree file
+    /// with the same name apart from the extension (run_1.log, run_1.trees)
+    /// form one run.
+    Check {
+        files: Vec<PathBuf>,
+        /// Burn-in as a fraction of samples ("0.25" or "25%"); omitted = automatic.
+        #[arg(short, long, value_parser = parse_fraction)]
+        burnin: Option<f64>,
+        /// Target precision for probability estimates; sets the minimum ESS.
+        #[arg(short, long, default_value_t = 0.01)]
+        precision: f64,
+        /// List every parameter and split, not only failures.
+        #[arg(short, long)]
+        verbose: bool,
+        /// Compare only splits seen in both runs, as `convenience` does
+        /// (default: a split missing from a run counts as frequency 0).
+        #[arg(long)]
+        splits_in_both_only: bool,
+        /// Tab-separated tables of every statistic, for scripting.
+        #[arg(long)]
+        tsv: bool,
+        /// Keep every Nth tree of each tree file (thins very large files).
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
+        thin: u64,
     },
     /// Average standard deviation of split frequencies (ASDSF) between tree
     /// files, over the course of the runs (as MrBayes reports it).
@@ -177,6 +205,53 @@ fn main() -> Result<()> {
     let mut o = String::new();
     match Cli::parse().command {
         Command::Summary { files, burnin, tsv } => summary(&mut o, &load(&files)?, burnin, tsv),
+        Command::Check {
+            files,
+            burnin,
+            precision,
+            verbose,
+            splits_in_both_only,
+            tsv,
+            thin,
+        } => {
+            if files.is_empty() {
+                bail!("no input files given");
+            }
+            let (tree_paths, log_paths): (Vec<&PathBuf>, Vec<&PathBuf>) =
+                files.iter().partition(|f| trees::is_tree_file(f));
+            let logs: Vec<TraceLog> = log_paths
+                .par_iter()
+                .map(|f| TraceLog::from_path(f).with_context(|| format!("reading {}", f.display())))
+                .collect::<Result<_>>()?;
+            let tree_samples = read_trees(
+                &tree_paths.iter().map(|p| p.as_path()).collect::<Vec<_>>(),
+                thin,
+            )?;
+            let pairs = convenience::pair_by_stem(
+                &log_paths.iter().map(|p| p.as_path()).collect::<Vec<_>>(),
+                &tree_paths.iter().map(|p| p.as_path()).collect::<Vec<_>>(),
+            )
+            .map_err(anyhow::Error::msg)?;
+            let runs: Vec<convenience::Run> = pairs
+                .iter()
+                .map(|&(l, t)| convenience::Run {
+                    log: l.map(|i| &logs[i]),
+                    trees: t.map(|i| &tree_samples[i]),
+                })
+                .collect();
+            let settings = Settings {
+                precision,
+                burnin,
+                splits_in_both_only,
+                ..Settings::default()
+            };
+            let report = convenience::assess_runs(&runs, &settings).map_err(anyhow::Error::msg)?;
+            if tsv {
+                print_check_tsv(&mut o, &report);
+            } else {
+                print_check(&mut o, &report, verbose);
+            }
+        }
         Command::Asdsf {
             files,
             relative_burnin,
@@ -481,4 +556,242 @@ fn print_multichain(o: &mut String, logs: &[TraceLog], burnin: Burnin, tsv: bool
         &rows,
         tsv,
     );
+}
+
+fn print_check(o: &mut String, r: &convenience::Report, verbose: bool) {
+    out!(
+        o,
+        "{}",
+        if r.converged() {
+            "ACHIEVED CONVERGENCE"
+        } else {
+            "FAILED CONVERGENCE"
+        }
+    );
+    if r.burnin_failed {
+        out!(
+            o,
+            "  no burn-in up to 50% made the first and last 20% of each run agree"
+        );
+    }
+    out!(o, "burn-in: {:.0}% of samples", r.burnin * 100.0);
+    out!(
+        o,
+        "minimum ESS: {}   KS threshold: {:.4}",
+        r.min_ess,
+        r.ks_threshold
+    );
+    out!(o);
+
+    let ess_fail: Vec<_> = r.ess_failures().collect();
+    if !ess_fail.is_empty() {
+        out!(o, "ESS below {}:", r.min_ess);
+        for (p, run) in &ess_fail {
+            out!(
+                o,
+                "  {:<30} {:<20} {}",
+                p.name,
+                r.run_names[*run],
+                fmt(p.ess[*run])
+            );
+        }
+        out!(o);
+    }
+    let pairs = r.pairs();
+    let ks_fail: Vec<_> = r.ks_failures().collect();
+    if !ks_fail.is_empty() {
+        out!(o, "KS test failures between runs:");
+        for (p, pair) in &ks_fail {
+            let k = pairs.iter().position(|q| q == pair).unwrap();
+            out!(
+                o,
+                "  {:<30} {} vs {}  D = {:.4}",
+                p.name,
+                r.run_names[pair.0],
+                r.run_names[pair.1],
+                p.ks[k]
+            );
+        }
+        out!(o);
+    }
+    if !r.constant.is_empty() {
+        out!(o, "Excluded (no variation): {}", r.constant.join(", "));
+        out!(o);
+    }
+    if let Some(t) = &r.trees {
+        print_tree_check(o, r, t, verbose);
+    }
+    for (i, run) in r.run_names.iter().enumerate() {
+        if let Some(p) = r
+            .parameters
+            .iter()
+            .min_by(|a, b| a.ess[i].total_cmp(&b.ess[i]))
+        {
+            out!(o, "lowest ESS in {run}: {} = {}", p.name, fmt(p.ess[i]));
+        }
+    }
+    if verbose {
+        out!(o);
+        let mut header: Vec<String> = vec!["parameter".into()];
+        header.extend(r.run_names.iter().map(|n| format!("ESS {n}")));
+        header.extend(pairs.iter().map(|(a, b)| format!("KS {}-{}", a + 1, b + 1)));
+        let rows: Vec<Vec<String>> = r
+            .parameters
+            .iter()
+            .map(|p| {
+                std::iter::once(p.name.clone())
+                    .chain(p.ess.iter().map(|&e| fmt(e)))
+                    .chain(p.ks.iter().map(|&d| format!("{d:.4}")))
+                    .collect()
+            })
+            .collect();
+        let header: Vec<&str> = header.iter().map(String::as_str).collect();
+        print_table(o, &header, &rows, false);
+    }
+}
+
+fn print_tree_check(
+    o: &mut String,
+    r: &convenience::Report,
+    t: &convenience::TreeReport,
+    verbose: bool,
+) {
+    let pairs = r.pairs();
+    let ess_fail = t.ess_failures(r.min_ess);
+    if !ess_fail.is_empty() {
+        out!(o, "Split ESS below {}:", r.min_ess);
+        for &(split, run) in &ess_fail {
+            out!(
+                o,
+                "  {:<20} ESS {:>8}  freq {:.3}  {{{}}}",
+                r.run_names[run],
+                fmt(t.ess[run][split].unwrap_or(f64::NAN)),
+                t.frequencies[run][split],
+                t.split_name(split)
+            );
+        }
+        out!(o);
+    }
+    let diff_fail = t.comparison_failures();
+    if !diff_fail.is_empty() {
+        out!(o, "Split frequency differences above threshold:");
+        for (p, c) in &diff_fail {
+            let (a, b) = pairs[*p];
+            out!(
+                o,
+                "  {} vs {}  mean {:.3}  diff {:.3} >= {:.3}  {{{}}}",
+                r.run_names[a],
+                r.run_names[b],
+                c.mean,
+                c.diff,
+                c.threshold.unwrap_or(f64::NAN),
+                t.split_name(c.split)
+            );
+        }
+        out!(o);
+    }
+    for (run, name) in r.run_names.iter().enumerate() {
+        let (high, low) = t.excluded(run);
+        out!(
+            o,
+            "{name}: {} trees after burn-in, {} splits checked for ESS, {} with frequency > 0.975, {} < 0.025",
+            t.trees_used[run],
+            t.ess[run].iter().filter(|e| e.is_some()).count(),
+            high.len(),
+            low.len()
+        );
+        if let Some((split, e)) = t.ess[run]
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| e.map(|e| (i, e)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+        {
+            out!(
+                o,
+                "  lowest split ESS: {} {{{}}}",
+                fmt(e),
+                t.split_name(split)
+            );
+        }
+    }
+    out!(o);
+    if verbose {
+        let mut header: Vec<String> = vec!["split".into()];
+        header.extend(r.run_names.iter().map(|n| format!("freq {n}")));
+        header.extend(r.run_names.iter().map(|n| format!("ESS {n}")));
+        let rows: Vec<Vec<String>> = (0..t.splits.len())
+            .map(|i| {
+                std::iter::once(format!("{{{}}}", t.split_name(i)))
+                    .chain(t.frequencies.iter().map(|f| format!("{:.3}", f[i])))
+                    .chain(t.ess.iter().map(|e| e[i].map_or("—".into(), fmt)))
+                    .collect()
+            })
+            .collect();
+        let header: Vec<&str> = header.iter().map(String::as_str).collect();
+        print_table(o, &header, &rows, false);
+        out!(o);
+    }
+}
+
+/// Every statistic of a convergence check as tab-separated tables, each
+/// preceded by a `# name` line.
+fn print_check_tsv(o: &mut String, r: &convenience::Report) {
+    let pairs = r.pairs();
+    let pair_name = |(a, b): (usize, usize)| format!("{}|{}", r.run_names[a], r.run_names[b]);
+    out!(o, "# summary");
+    out!(o, "converged\tburnin\tburnin_failed\tmin_ess\tks_threshold");
+    out!(
+        o,
+        "{}\t{}\t{}\t{}\t{}",
+        r.converged(),
+        r.burnin,
+        r.burnin_failed,
+        r.min_ess,
+        r.ks_threshold
+    );
+    if !r.parameters.is_empty() {
+        out!(o, "# parameters");
+        out!(o, "parameter\trun\tess");
+        for p in &r.parameters {
+            for (i, e) in p.ess.iter().enumerate() {
+                out!(o, "{}\t{}\t{}", p.name, r.run_names[i], e);
+            }
+        }
+        out!(o, "# ks");
+        out!(o, "parameter\tpair\tD");
+        for p in &r.parameters {
+            for (k, d) in p.ks.iter().enumerate() {
+                out!(o, "{}\t{}\t{}", p.name, pair_name(pairs[k]), d);
+            }
+        }
+    }
+    if let Some(t) = &r.trees {
+        out!(o, "# split_frequencies");
+        out!(o, "split\trun\tfrequency\tess");
+        for (run, f) in t.frequencies.iter().enumerate() {
+            for (i, v) in f.iter().enumerate() {
+                if *v > 0.0 {
+                    let e = t.ess[run][i].map_or(String::from("NA"), |e| e.to_string());
+                    out!(o, "{}\t{}\t{}\t{}", t.split_name(i), r.run_names[run], v, e);
+                }
+            }
+        }
+        out!(o, "# split_comparisons");
+        out!(o, "split\tpair\tmean\tdiff\tthreshold\tfailed");
+        for (k, cs) in t.comparisons.iter().enumerate() {
+            for c in cs {
+                let thr = c.threshold.map_or(String::from("NA"), |v| v.to_string());
+                out!(
+                    o,
+                    "{}\t{}\t{}\t{}\t{}\t{}",
+                    t.split_name(c.split),
+                    pair_name(pairs[k]),
+                    c.mean,
+                    c.diff,
+                    thr,
+                    c.failed()
+                );
+            }
+        }
+    }
 }
