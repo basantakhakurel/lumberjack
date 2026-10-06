@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/lumberjack-core", "crates/lumberjack-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+authors = ["Basanta Khakurel"]
+repository = "https://github.com/basantakhakurel/lumberjack"
+homepage = "https://github.com/basantakhakurel/lumberjack"
+
+[workspace.dependencies]
+lumberjack-core = { path = "crates/lumberjack-core" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# Keep numerics fast in debug builds too; the GUI is unusable otherwise on big logs.
+[profile.dev.package."*"]
+opt-level = 2
