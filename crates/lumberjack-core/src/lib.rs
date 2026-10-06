@@ -8,8 +8,11 @@ pub mod ecdf;
 pub mod ess;
 pub mod kde;
 pub mod log;
+pub mod splitfreq;
 pub mod stats;
 pub mod summary;
+pub mod trees;
 
 pub use log::{Burnin, ParseError, Trace, TraceLog, TraceValues};
 pub use summary::{CategoricalSummary, NumericSummary};
+pub use trees::TreeSample;
