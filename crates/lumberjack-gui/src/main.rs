@@ -20,7 +20,14 @@ fn main() -> eframe::Result {
             .with_title("Lumberjack")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([800.0, 500.0])
-            .with_drag_and_drop(true),
+            .with_drag_and_drop(true)
+            .with_app_id("io.github.basantakhakurel.Lumberjack")
+            .with_icon(std::sync::Arc::new(
+                eframe::icon_data::from_png_bytes(include_bytes!(
+                    "../../../packaging/icons/png/256.png"
+                ))
+                .expect("embedded icon is a valid PNG"),
+            )),
         ..Default::default()
     };
     eframe::run_native(

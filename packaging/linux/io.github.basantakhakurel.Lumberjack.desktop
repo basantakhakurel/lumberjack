@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Lumberjack
+GenericName=MCMC Convergence Diagnostics
+Comment=Inspect MCMC logs and posterior tree samples from Bayesian phylogenetics
+Exec=lumberjack %F
+Icon=io.github.basantakhakurel.Lumberjack
+Terminal=false
+Categories=Science;Biology;DataVisualization;
+Keywords=MCMC;Bayesian;phylogenetics;BEAST;RevBayes;MrBayes;convergence;trees;
+StartupWMClass=io.github.basantakhakurel.Lumberjack

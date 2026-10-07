@@ -18,3 +18,72 @@ rayon = "1.12.0"
 rfd = "0.17.2"
 lumberjack-core.workspace = true
 lumberjack-plot.workspace = true
+
+[build-dependencies]
+winresource = "0.1.31"
+
+# Linux packages: `cargo build --release --workspace`, then
+# `cargo deb -p lumberjack --no-build` and `cargo generate-rpm -p crates/lumberjack-gui`.
+# The GUI loads its windowing and GL libraries at run time (dlopen), so they
+# are listed by hand: by package name for Debian, by soname for RPM.
+[package.metadata.deb]
+name = "lumberjack"
+section = "science"
+priority = "optional"
+license-file = ["../../LICENSE", "0"]
+extended-description = """\
+Lumberjack summarises and visualises MCMC output from Bayesian phylogenetics
+(BEAST, BEAST 2, MrBayes, RevBayes): parameter logs and posterior tree samples,
+with convergence diagnostics, split frequencies, run combining, summary trees
+(CCD0, CCD1, MCC, MAP) and figure export. Includes the lumberjack-cli tool."""
+depends = "$auto, libegl1, libgl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libxcursor1, libxi6, libxrandr2, libwayland-client0, libwayland-cursor0, libwayland-egl1"
+assets = [
+    ["target/release/lumberjack", "usr/bin/", "755"],
+    ["target/release/lumberjack-cli", "usr/bin/", "755"],
+    ["../../packaging/linux/io.github.basantakhakurel.Lumberjack.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/linux/io.github.basantakhakurel.Lumberjack.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["../../packaging/icons/lumberjack.svg", "usr/share/icons/hicolor/scalable/apps/io.github.basantakhakurel.Lumberjack.svg", "644"],
+    ["../../packaging/icons/png/16.png", "usr/share/icons/hicolor/16x16/apps/io.github.basantakhakurel.Lumberjack.png", "644"],
+    ["../../packaging/icons/png/24.png", "usr/share/icons/hicolor/24x24/apps/io.github.basantakhakurel.Lumberjack.png", "644"],
+    ["../../packaging/icons/png/32.png", "usr/share/icons/hicolor/32x32/apps/io.github.basantakhakurel.Lumberjack.png", "644"],
+    ["../../packaging/icons/png/48.png", "usr/share/icons/hicolor/48x48/apps/io.github.basantakhakurel.Lumberjack.png", "644"],
+    ["../../packaging/icons/png/64.png", "usr/share/icons/hicolor/64x64/apps/io.github.basantakhakurel.Lumberjack.png", "644"],
+    ["../../packaging/icons/png/128.png", "usr/share/icons/hicolor/128x128/apps/io.github.basantakhakurel.Lumberjack.png", "644"],
+    ["../../packaging/icons/png/256.png", "usr/share/icons/hicolor/256x256/apps/io.github.basantakhakurel.Lumberjack.png", "644"],
+    ["../../packaging/icons/png/512.png", "usr/share/icons/hicolor/512x512/apps/io.github.basantakhakurel.Lumberjack.png", "644"],
+    ["../../README.md", "usr/share/doc/lumberjack/README.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "lumberjack"
+summary = "MCMC convergence diagnostics for Bayesian phylogenetics"
+assets = [
+    { source = "target/release/lumberjack", dest = "/usr/bin/lumberjack", mode = "755" },
+    { source = "target/release/lumberjack-cli", dest = "/usr/bin/lumberjack-cli", mode = "755" },
+    { source = "../../packaging/linux/io.github.basantakhakurel.Lumberjack.desktop", dest = "/usr/share/applications/io.github.basantakhakurel.Lumberjack.desktop", mode = "644" },
+    { source = "../../packaging/linux/io.github.basantakhakurel.Lumberjack.metainfo.xml", dest = "/usr/share/metainfo/io.github.basantakhakurel.Lumberjack.metainfo.xml", mode = "644" },
+    { source = "../../packaging/icons/lumberjack.svg", dest = "/usr/share/icons/hicolor/scalable/apps/io.github.basantakhakurel.Lumberjack.svg", mode = "644" },
+    { source = "../../packaging/icons/png/16.png", dest = "/usr/share/icons/hicolor/16x16/apps/io.github.basantakhakurel.Lumberjack.png", mode = "644" },
+    { source = "../../packaging/icons/png/24.png", dest = "/usr/share/icons/hicolor/24x24/apps/io.github.basantakhakurel.Lumberjack.png", mode = "644" },
+    { source = "../../packaging/icons/png/32.png", dest = "/usr/share/icons/hicolor/32x32/apps/io.github.basantakhakurel.Lumberjack.png", mode = "644" },
+    { source = "../../packaging/icons/png/48.png", dest = "/usr/share/icons/hicolor/48x48/apps/io.github.basantakhakurel.Lumberjack.png", mode = "644" },
+    { source = "../../packaging/icons/png/64.png", dest = "/usr/share/icons/hicolor/64x64/apps/io.github.basantakhakurel.Lumberjack.png", mode = "644" },
+    { source = "../../packaging/icons/png/128.png", dest = "/usr/share/icons/hicolor/128x128/apps/io.github.basantakhakurel.Lumberjack.png", mode = "644" },
+    { source = "../../packaging/icons/png/256.png", dest = "/usr/share/icons/hicolor/256x256/apps/io.github.basantakhakurel.Lumberjack.png", mode = "644" },
+    { source = "../../packaging/icons/png/512.png", dest = "/usr/share/icons/hicolor/512x512/apps/io.github.basantakhakurel.Lumberjack.png", mode = "644" },
+    { source = "../../README.md", dest = "/usr/share/doc/lumberjack/README.md", mode = "644" },
+    { source = "../../LICENSE", dest = "/usr/share/licenses/lumberjack/LICENSE", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+"libEGL.so.1()(64bit)" = "*"
+"libGL.so.1()(64bit)" = "*"
+"libxkbcommon.so.0()(64bit)" = "*"
+"libxkbcommon-x11.so.0()(64bit)" = "*"
+"libX11.so.6()(64bit)" = "*"
+"libXcursor.so.1()(64bit)" = "*"
+"libXi.so.6()(64bit)" = "*"
+"libXrandr.so.2()(64bit)" = "*"
+"libwayland-client.so.0()(64bit)" = "*"
+"libwayland-cursor.so.0()(64bit)" = "*"
+"libwayland-egl.so.1()(64bit)" = "*"

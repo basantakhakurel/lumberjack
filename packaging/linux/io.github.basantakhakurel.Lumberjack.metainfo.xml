@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.basantakhakurel.Lumberjack</id>
+  <name>Lumberjack</name>
+  <summary>MCMC convergence diagnostics for Bayesian phylogenetics</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="io.github.basantakhakurel">
+    <name>Basanta Khakurel</name>
+  </developer>
+  <description>
+    <p>
+      Lumberjack summarises and visualises MCMC output from BEAST, BEAST 2,
+      MrBayes and RevBayes: parameter logs and posterior tree samples.
+    </p>
+    <ul>
+      <li>Estimates, densities, traces, autocorrelation and rank plots</li>
+      <li>R-hat, bulk and tail ESS, and convenience-style convergence checks</li>
+      <li>Split frequencies and ASDSF for tree samples</li>
+      <li>Combining runs, and summary trees (CCD0, CCD1, MCC, MAP)</li>
+      <li>Figure export as PNG, SVG or PDF in light or dark themes</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.basantakhakurel.Lumberjack.desktop</launchable>
+  <url type="homepage">https://github.com/basantakhakurel/lumberjack</url>
+  <url type="bugtracker">https://github.com/basantakhakurel/lumberjack/issues</url>
+  <categories>
+    <category>Science</category>
+    <category>Biology</category>
+  </categories>
+  <provides>
+    <binary>lumberjack</binary>
+    <binary>lumberjack-cli</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-10-07"/>
+  </releases>
+</component>

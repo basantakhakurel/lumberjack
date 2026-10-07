@@ -1,0 +1,50 @@
+<!--
+  Windows installer (WiX Toolset v5). Built by packaging/dist.sh:
+    wix build packaging/windows/lumberjack.wxs -arch x64 -d Version=X.Y.Z
+        -d BinDir=target\release -d Root=. -o Lumberjack.msi
+  Installs both programs, a Start-menu shortcut, and puts the install folder
+  on PATH so `lumberjack-cli` works from any terminal.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- Never change the UpgradeCode: it lets new versions replace old ones. -->
+  <Package Name="Lumberjack" Manufacturer="Basanta Khakurel" Version="$(var.Version)"
+           UpgradeCode="AF9FA1A2-5691-4D4D-818C-A37EF88DED91" Scope="perMachine" Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Lumberjack is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="LumberjackIcon" SourceFile="$(var.Root)\packaging\icons\lumberjack.ico" />
+    <Property Id="ARPPRODUCTICON" Value="LumberjackIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/basantakhakurel/lumberjack" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/basantakhakurel/lumberjack/issues" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="Lumberjack">
+        <Component Id="Gui">
+          <File Id="LumberjackExe" Source="$(var.BinDir)\lumberjack.exe" KeyPath="yes">
+            <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="Lumberjack"
+                      Description="MCMC convergence diagnostics for Bayesian phylogenetics"
+                      WorkingDirectory="INSTALLFOLDER" Icon="LumberjackIcon" Advertise="yes" />
+          </File>
+        </Component>
+        <Component Id="Cli">
+          <File Id="LumberjackCliExe" Source="$(var.BinDir)\lumberjack-cli.exe" KeyPath="yes" />
+          <Environment Id="PathEntry" Name="PATH" Value="[INSTALLFOLDER]" Part="last"
+                       Action="set" System="yes" Permanent="no" />
+        </Component>
+        <Component Id="License">
+          <File Id="LicenseTxt" Source="$(var.Root)\LICENSE" Name="LICENSE.txt" KeyPath="yes" />
+        </Component>
+        <Component Id="Readme">
+          <File Id="ReadmeMd" Source="$(var.Root)\README.md" Name="README.md" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Lumberjack">
+      <ComponentRef Id="Gui" />
+      <ComponentRef Id="Cli" />
+      <ComponentRef Id="License" />
+      <ComponentRef Id="Readme" />
+    </Feature>
+  </Package>
+</Wix>
