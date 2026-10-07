@@ -1,0 +1,20 @@
+[package]
+name = "lumberjack"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "MCMC convergence diagnostics and visualization for Bayesian phylogenetics"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+eframe = { version = "0.36.2", features = ["persistence"] }
+egui = "0.36"
+egui_extras = "0.36"
+egui_plot = "0.37.0"
+rayon = "1.12.0"
+rfd = "0.17.2"
+lumberjack-core.workspace = true
+lumberjack-plot.workspace = true

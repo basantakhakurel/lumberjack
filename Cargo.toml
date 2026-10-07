@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/lumberjack-core", "crates/lumberjack-cli", "crates/lumberjack-plot"]
+members = ["crates/lumberjack-core", "crates/lumberjack-cli", "crates/lumberjack-gui", "crates/lumberjack-plot"]
 
 [workspace.package]
 version = "0.1.0"
