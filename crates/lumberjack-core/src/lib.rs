@@ -3,6 +3,7 @@
 //! This crate has no GUI dependencies so it can be shared by the desktop app,
 //! the command-line tool, and (later) Python/R bindings.
 
+pub mod combine;
 pub mod convenience;
 pub mod decimate;
 pub mod diagnostics;

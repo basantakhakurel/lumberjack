@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 use lumberjack_core::convenience::{self, Settings};
 use lumberjack_core::diagnostics::convergence;
 use lumberjack_core::{Burnin, NumericSummary, TraceLog, TreeSample};
-use lumberjack_core::{splitfreq, trees};
+use lumberjack_core::{combine, splitfreq, trees};
 use rayon::prelude::*;
 
 /// `writeln!` into the output buffer; writing to a `String` cannot fail.
@@ -28,6 +28,19 @@ macro_rules! out {
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ModeArg {
+    Sequential,
+    Mixed,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum NumberingArg {
+    Sample,
+    Continuing,
+    Original,
 }
 
 #[derive(Subcommand)]
@@ -95,6 +108,36 @@ enum Command {
         /// Keep every Nth tree of each tree file (thins very large files).
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
         thin: u64,
+    },
+    /// Combine runs into one log (and tree file), as RevBayes's `combine`
+    /// option and LogCombiner do. Rows and trees are copied verbatim;
+    /// only the state is rewritten and a Replicate_ID column added.
+    Combine {
+        /// Parameter logs and/or tree files; a log and a tree file with the
+        /// same name apart from the extension form one run.
+        files: Vec<PathBuf>,
+        /// sequential: run 1, then run 2, …; mixed: one sample from each run in turn.
+        #[arg(short, long, value_enum, default_value_t = ModeArg::Sequential)]
+        mode: ModeArg,
+        /// Burn-in per run, as a percentage of the last state ("10%") or a state number.
+        #[arg(short, long, default_value = "0", value_parser = parse_burnin)]
+        burnin: Burnin,
+        /// Keep every Nth sample of each run after burn-in.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
+        thin: u64,
+        /// sample: 0, 1, 2, … (RevBayes); continuing: one long run's states
+        /// (LogCombiner); original: each sample keeps its state.
+        #[arg(long, value_enum, default_value_t = NumberingArg::Sample)]
+        numbering: NumberingArg,
+        /// Leave out the Replicate_ID column.
+        #[arg(long)]
+        no_replicate: bool,
+        /// Combined log (or combined trees, when only tree files are given).
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Combined trees, when both logs and tree files are given.
+        #[arg(long)]
+        trees_output: Option<PathBuf>,
     },
     /// Split frequencies over time: in consecutive windows of trees and
     /// cumulatively, most variable splits first.
@@ -199,6 +242,93 @@ fn load_trees(files: &[PathBuf], thin: u64) -> Result<Vec<TreeSample>> {
         bail!("{} and {} have different taxa", samples[0].name, other.name);
     }
     Ok(samples)
+}
+
+/// Burn-in cutoff in states for a run whose last state is `max_state`.
+fn cutoff(burnin: Burnin, max_state: u64) -> u64 {
+    match burnin {
+        Burnin::States(s) => s,
+        Burnin::Fraction(f) => (f.clamp(0.0, 1.0) * max_state as f64).round() as u64,
+    }
+}
+
+fn run_combine(
+    files: &[PathBuf],
+    burnin: Burnin,
+    opts: &combine::Options,
+    output: &Path,
+    trees_output: Option<&Path>,
+) -> Result<()> {
+    let (tree_paths, log_paths): (Vec<&Path>, Vec<&Path>) = files
+        .iter()
+        .map(PathBuf::as_path)
+        .partition(|f| trees::is_tree_file(f));
+    let runs = convenience::pair_by_stem(&log_paths, &tree_paths).map_err(anyhow::Error::msg)?;
+    if runs.len() < 2 {
+        bail!("combining needs at least two runs");
+    }
+    let logs: Vec<&Path> = runs
+        .iter()
+        .filter_map(|&(l, _)| l.map(|i| log_paths[i]))
+        .collect();
+    let trees: Vec<&Path> = runs
+        .iter()
+        .filter_map(|&(_, t)| t.map(|i| tree_paths[i]))
+        .collect();
+    let create = |p: &Path| -> Result<std::io::BufWriter<std::fs::File>> {
+        Ok(std::io::BufWriter::new(
+            std::fs::File::create(p).with_context(|| format!("creating {}", p.display()))?,
+        ))
+    };
+    let report = |what: &str, plan: &combine::Plan, path: &Path| {
+        eprint!(
+            "{what}: {} samples from {} runs → {}",
+            plan.entries.len(),
+            runs.len(),
+            path.display()
+        );
+        if plan.truncated > 0 {
+            eprint!(
+                " ({} samples left out so every run contributes equally)",
+                plan.truncated
+            );
+        }
+        eprintln!();
+    };
+
+    if !logs.is_empty() {
+        let parsed: Vec<TraceLog> = logs
+            .par_iter()
+            .map(|p| TraceLog::from_path(p).with_context(|| format!("reading {}", p.display())))
+            .collect::<Result<_>>()?;
+        let states: Vec<&[u64]> = parsed.iter().map(|l| l.states.as_slice()).collect();
+        let starts: Vec<usize> = parsed.iter().map(|l| l.burnin_index(burnin)).collect();
+        let plan = combine::plan(&states, &starts, opts);
+        combine::write_logs(&logs, &plan, opts, &mut create(output)?)?;
+        report("log", &plan, output);
+    }
+    if !trees.is_empty() {
+        let out = match (logs.is_empty(), trees_output) {
+            (true, _) => output,
+            (false, Some(p)) => p,
+            (false, None) => bail!("give --trees-output for the combined trees"),
+        };
+        let samples = read_trees(&trees, 1)?;
+        let states: Vec<&[u64]> = samples.iter().map(|s| s.states.as_slice()).collect();
+        let starts: Vec<usize> = samples
+            .iter()
+            .map(|s| {
+                combine::start_index(
+                    &s.states,
+                    cutoff(burnin, s.states.last().copied().unwrap_or(0)),
+                )
+            })
+            .collect();
+        let plan = combine::plan(&states, &starts, opts);
+        combine::write_trees(&trees, &plan, opts, &mut create(out)?)?;
+        report("trees", &plan, out);
+    }
+    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -311,6 +441,31 @@ fn main() -> Result<()> {
                 &rows,
                 tsv,
             );
+        }
+        Command::Combine {
+            files,
+            mode,
+            burnin,
+            thin,
+            numbering,
+            no_replicate,
+            output,
+            trees_output,
+        } => {
+            let opts = combine::Options {
+                mode: match mode {
+                    ModeArg::Sequential => combine::Mode::Sequential,
+                    ModeArg::Mixed => combine::Mode::Mixed,
+                },
+                thin: thin as usize,
+                numbering: match numbering {
+                    NumberingArg::Sample => combine::Numbering::SampleIndex,
+                    NumberingArg::Continuing => combine::Numbering::Continuing,
+                    NumberingArg::Original => combine::Numbering::Original,
+                },
+                replicate_column: !no_replicate,
+            };
+            run_combine(&files, burnin, &opts, &output, trees_output.as_deref())?;
         }
         Command::Splits {
             files,

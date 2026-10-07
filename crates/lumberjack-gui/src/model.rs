@@ -124,6 +124,8 @@ pub enum JobResult {
         result: Result<Box<TreeFile>, Option<String>>,
     },
     Check(Result<Report, String>),
+    /// A combined file was written (or failed).
+    Exported(Result<String, String>),
     Rhat(Vec<(String, Convergence)>),
 }
 
@@ -216,6 +218,40 @@ impl Jobs {
                 });
             JobResult::Loaded { path, result }
         });
+    }
+
+    /// Add an in-memory log (e.g. a combined trace) as a run, with no
+    /// burn-in (any burn-in was applied when it was made). Returns its id.
+    pub fn add_log(&mut self, ctx: &egui::Context, log: TraceLog) -> u64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.spawn(ctx, move || {
+            let stats = compute_stats(&log, 0);
+            let path = PathBuf::from(&log.name);
+            JobResult::Loaded {
+                path,
+                result: Ok(Box::new(Run {
+                    id,
+                    log: Arc::new(log),
+                    burnin: 0,
+                    burnin_edit: 0,
+                    start: 0,
+                    stats,
+                    recomputing: false,
+                })),
+            }
+        });
+        id
+    }
+
+    /// Write a combined log or tree file in the background.
+    pub fn export(
+        &mut self,
+        ctx: &egui::Context,
+        job: crate::combine_ui::ExportJob,
+        path: PathBuf,
+    ) {
+        self.spawn(ctx, move || JobResult::Exported(job.run(&path)));
     }
 
     pub fn restat(&mut self, ctx: &egui::Context, run: &mut Run) {

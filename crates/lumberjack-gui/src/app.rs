@@ -8,6 +8,7 @@ use lumberjack_core::diagnostics::{Convergence, RankHistogram, Ties};
 use lumberjack_core::ecdf::EcdfDifference;
 use lumberjack_core::splitfreq::{AsdsfPoint, SplitTraces};
 
+use crate::combine_ui::{Action as CombineAction, CombineDialog, Input as CombineInput};
 use crate::model::{CheckRun, JobResult, Jobs, Run, TraceStats, TreeFile};
 use crate::plot_ui::{self, ExportDialog};
 use crate::views;
@@ -147,10 +148,15 @@ pub struct App {
     /// Figures drawn in the previous frame (what the export dialog offers).
     last_figures: Vec<(String, lumberjack_plot::Figure)>,
     export: Option<ExportDialog>,
+    combine: Option<CombineDialog>,
     /// Debug builds: save a screenshot (PPM) here once idle, then quit.
     /// With `LUMBERJACK_DEBUG_SCREENSHOT_AT`, the time to take it instead.
     debug_screenshot: Option<(PathBuf, bool)>,
     debug_screenshot_at: Option<std::time::Instant>,
+    /// Run to select once it has loaded (a newly combined run).
+    select_on_load: Option<u64>,
+    /// Debug builds: add a combined run once the startup files have loaded.
+    debug_combine_add: bool,
     debug_theme: Option<egui::Theme>,
     /// Frames drawn with no background work pending (for the debug export hook).
     idle_frames: u32,
@@ -186,8 +192,11 @@ impl App {
             errors: Vec::new(),
             last_figures: Vec::new(),
             export: None,
+            combine: None,
             debug_screenshot: None,
             debug_screenshot_at: None,
+            select_on_load: None,
+            debug_combine_add: false,
             idle_frames: 0,
             debug_theme: None,
             startup_files: files.clone(),
@@ -219,6 +228,10 @@ impl App {
             } else {
                 egui::Theme::Dark
             });
+        }
+        if let Ok(c) = std::env::var("LUMBERJACK_DEBUG_COMBINE") {
+            self.combine = Some(CombineDialog::default());
+            self.debug_combine_add = c == "add";
         }
         if let Ok(p) = std::env::var("LUMBERJACK_DEBUG_SCREENSHOT") {
             self.debug_screenshot = Some((p.into(), false));
@@ -269,7 +282,15 @@ impl App {
                                 .map(|t| vec![t.name.clone()])
                                 .unwrap_or_default();
                         }
-                        if self.runs.is_empty() || self.startup_files.contains(&path) {
+                        let select_alone = self.select_on_load == Some(run.id);
+                        if select_alone {
+                            self.selected_runs.clear();
+                            self.select_on_load = None;
+                        }
+                        if select_alone
+                            || self.runs.is_empty()
+                            || self.startup_files.contains(&path)
+                        {
                             self.selected_runs.insert(pos);
                         }
                         self.runs.insert(pos, *run);
@@ -305,6 +326,14 @@ impl App {
                     Err(None) => {} // cancelled
                 },
                 JobResult::Check(report) => self.check.report = Some(report),
+                JobResult::Exported(r) => {
+                    if let Some(d) = &mut self.combine {
+                        d.busy = false;
+                        d.status = Some(r);
+                    } else if let Err(e) = r {
+                        self.errors.push(e);
+                    }
+                }
                 JobResult::Rhat(rows) => self.check.rhat = Some(rows),
             }
         }
@@ -494,6 +523,34 @@ impl App {
         }
     }
 
+    /// Runs offered for combining: the selected logs (with their paired
+    /// tree files), or every tree file when no logs are loaded.
+    fn combine_inputs(&self) -> Vec<CombineInput> {
+        let (runs, _) = self.check_runs();
+        if self.runs.is_empty() {
+            return runs
+                .into_iter()
+                .filter_map(|(_, t)| t)
+                .map(|t| CombineInput {
+                    name: t.name.clone(),
+                    log: None,
+                    burnin_states: 0,
+                    trees: Some(t),
+                })
+                .collect();
+        }
+        self.active_runs()
+            .iter()
+            .zip(runs)
+            .map(|(r, (_, t))| CombineInput {
+                name: r.log.name.clone(),
+                log: Some(r.log.clone()),
+                burnin_states: r.burnin,
+                trees: t,
+            })
+            .collect()
+    }
+
     fn open_export(&mut self, ui: &egui::Ui) {
         self.export = Some(ExportDialog::new(
             self.last_figures.clone(),
@@ -561,6 +618,13 @@ impl App {
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
+                if ui
+                    .button("Combine runs…")
+                    .on_hover_text("Join the selected runs into one trace, and export it")
+                    .clicked()
+                {
+                    self.combine.get_or_insert_with(CombineDialog::default);
+                }
                 if ui.button("Open…").clicked() {
                     self.open_dialog(ui.ctx());
                 }
@@ -907,6 +971,41 @@ impl eframe::App for App {
         self.last_figures = plot_ui::recorded(ui.ctx());
         self.debug_export(ui.ctx());
         self.debug_screenshot(ui.ctx());
+        if self.debug_combine_add
+            && self.jobs.running == 0
+            && self.runs.len() >= self.startup_files.len().min(2)
+        {
+            self.debug_combine_add = false;
+            let inputs = self.combine_inputs();
+            let logs: Vec<&lumberjack_core::TraceLog> =
+                inputs.iter().filter_map(|i| i.log.as_deref()).collect();
+            let starts: Vec<usize> = inputs
+                .iter()
+                .zip(&logs)
+                .map(|(i, l)| l.burnin_index(lumberjack_core::Burnin::States(i.burnin_states)))
+                .collect();
+            if let Ok((log, _)) =
+                lumberjack_core::combine::combine_logs(&logs, &starts, &Default::default())
+            {
+                self.select_on_load = Some(self.jobs.add_log(ui.ctx(), log));
+            }
+        }
+        if self.combine.is_some() {
+            let inputs = self.combine_inputs();
+            let dialog = self.combine.as_mut().unwrap();
+            let (action, open) = dialog.show(ui.ctx(), &inputs);
+            if !open {
+                self.combine = None;
+            }
+            match action {
+                Some(CombineAction::AddRun(log)) => {
+                    self.select_on_load = Some(self.jobs.add_log(ui.ctx(), log));
+                    self.combine = None;
+                }
+                Some(CombineAction::Export { path, job }) => self.jobs.export(ui.ctx(), job, path),
+                None => {}
+            }
+        }
         if let Some(dialog) = &mut self.export
             && !dialog.show(ui.ctx())
         {
