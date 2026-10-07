@@ -11,6 +11,7 @@ use lumberjack_core::splitfreq::{AsdsfPoint, SplitTraces};
 use crate::combine_ui::{Action as CombineAction, CombineDialog, Input as CombineInput};
 use crate::model::{CheckRun, JobResult, Jobs, Run, TraceStats, TreeFile};
 use crate::plot_ui::{self, ExportDialog};
+use crate::sumtree_ui::{Input as SummaryInput, SummaryDialog};
 use crate::views;
 
 /// Identifies a set of runs and their burn-ins: (run id, burn-in index) each.
@@ -149,10 +150,15 @@ pub struct App {
     last_figures: Vec<(String, lumberjack_plot::Figure)>,
     export: Option<ExportDialog>,
     combine: Option<CombineDialog>,
+    summary_tree: Option<SummaryDialog>,
+    /// Debug builds: summarise the trees once the startup files have loaded.
+    debug_summary_run: bool,
     /// Debug builds: save a screenshot (PPM) here once idle, then quit.
     /// With `LUMBERJACK_DEBUG_SCREENSHOT_AT`, the time to take it instead.
     debug_screenshot: Option<(PathBuf, bool)>,
     debug_screenshot_at: Option<std::time::Instant>,
+    /// Debug builds: cancel the summary tree at this time (`LUMBERJACK_DEBUG_CANCEL_AT`).
+    debug_cancel_at: Option<std::time::Instant>,
     /// Run to select once it has loaded (a newly combined run).
     select_on_load: Option<u64>,
     /// Debug builds: add a combined run once the startup files have loaded.
@@ -193,8 +199,11 @@ impl App {
             last_figures: Vec::new(),
             export: None,
             combine: None,
+            summary_tree: None,
+            debug_summary_run: false,
             debug_screenshot: None,
             debug_screenshot_at: None,
+            debug_cancel_at: None,
             select_on_load: None,
             debug_combine_add: false,
             idle_frames: 0,
@@ -236,6 +245,21 @@ impl App {
         if let Ok(p) = std::env::var("LUMBERJACK_DEBUG_SCREENSHOT") {
             self.debug_screenshot = Some((p.into(), false));
             self.debug_screenshot_at = std::env::var("LUMBERJACK_DEBUG_SCREENSHOT_AT")
+                .ok()
+                .and_then(|s| s.parse::<f64>().ok())
+                .map(|s| std::time::Instant::now() + std::time::Duration::from_secs_f64(s));
+        }
+        if let Ok(t) = std::env::var("LUMBERJACK_DEBUG_SUMMARY_TREE") {
+            let mut d = SummaryDialog::default();
+            match t.as_str() {
+                "ccd1" => d.opts.topology = lumberjack_core::sumtree::TopologyMethod::Ccd1,
+                "mcc" => d.opts.topology = lumberjack_core::sumtree::TopologyMethod::Mcc,
+                "map" => d.opts.topology = lumberjack_core::sumtree::TopologyMethod::Map,
+                _ => {}
+            }
+            self.summary_tree = Some(d);
+            self.debug_summary_run = true;
+            self.debug_cancel_at = std::env::var("LUMBERJACK_DEBUG_CANCEL_AT")
                 .ok()
                 .and_then(|s| s.parse::<f64>().ok())
                 .map(|s| std::time::Instant::now() + std::time::Duration::from_secs_f64(s));
@@ -335,6 +359,11 @@ impl App {
                     }
                 }
                 JobResult::Rhat(rows) => self.check.rhat = Some(rows),
+                JobResult::SummaryTree(r) => {
+                    if let Some(d) = &mut self.summary_tree {
+                        d.finish(r.map(|t| *t));
+                    }
+                }
             }
         }
     }
@@ -624,6 +653,13 @@ impl App {
                     .clicked()
                 {
                     self.combine.get_or_insert_with(CombineDialog::default);
+                }
+                if ui
+                    .button("Summary tree…")
+                    .on_hover_text("A CCD0, CCD1, MCC or MAP summary tree of the loaded tree files")
+                    .clicked()
+                {
+                    self.summary_tree.get_or_insert_with(SummaryDialog::default);
                 }
                 if ui.button("Open…").clicked() {
                     self.open_dialog(ui.ctx());
@@ -1004,6 +1040,39 @@ impl eframe::App for App {
                 }
                 Some(CombineAction::Export { path, job }) => self.jobs.export(ui.ctx(), job, path),
                 None => {}
+            }
+        }
+        if self.summary_tree.is_some() {
+            let inputs: Vec<SummaryInput> = self
+                .tree_files
+                .iter()
+                .filter(|t| !t.sample.path.as_os_str().is_empty())
+                .map(|t| SummaryInput {
+                    name: t.sample.name.clone(),
+                    path: t.sample.path.clone(),
+                    trees: t.sample.len(),
+                })
+                .collect();
+            let dialog = self.summary_tree.as_mut().unwrap();
+            let (mut job, open) = dialog.show(ui.ctx(), &inputs, self.jobs.loading.len());
+            if self.debug_summary_run && self.jobs.loading.is_empty() && !inputs.is_empty() {
+                self.debug_summary_run = false;
+                job = Some(dialog.start(ui.ctx(), &inputs));
+            }
+            if self
+                .debug_cancel_at
+                .is_some_and(|at| std::time::Instant::now() >= at)
+            {
+                self.debug_cancel_at = None;
+                dialog.cancel();
+            }
+            if !open {
+                // Closing the dialog stops its computation.
+                dialog.cancel();
+                self.summary_tree = None;
+            }
+            if let Some(job) = job {
+                self.jobs.summary_tree(ui.ctx(), job);
             }
         }
         if let Some(dialog) = &mut self.export

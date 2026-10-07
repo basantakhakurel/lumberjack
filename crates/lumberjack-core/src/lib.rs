@@ -14,6 +14,7 @@ pub mod log;
 pub mod splitfreq;
 pub mod stats;
 pub mod summary;
+pub mod sumtree;
 pub mod trees;
 
 pub use log::{Burnin, ParseError, Trace, TraceLog, TraceValues};

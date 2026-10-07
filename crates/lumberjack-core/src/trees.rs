@@ -256,9 +256,11 @@ pub(crate) enum Event<'a> {
     Open,
     Close,
     Leaf(&'a str),
+    /// Branch length of the node just closed or read.
+    Length(f64),
 }
 
-/// Stream a Newick string as open/close/leaf events, skipping branch lengths,
+/// Stream a Newick string as open/close/leaf/length events, skipping
 /// comments and internal-node labels.
 pub(crate) fn walk_newick<'a>(s: &'a str, mut f: impl FnMut(Event<'a>)) -> Result<(), String> {
     let b = s.as_bytes();
@@ -304,11 +306,15 @@ pub(crate) fn walk_newick<'a>(s: &'a str, mut f: impl FnMut(Event<'a>)) -> Resul
                         break;
                     }
                 }
+                let start = i;
                 while i < b.len()
                     && !matches!(b[i], b',' | b')' | b'(' | b';' | b'[')
                     && !b[i].is_ascii_whitespace()
                 {
                     i += 1;
+                }
+                if let Ok(v) = s[start..i].parse::<f64>() {
+                    f(Event::Length(v));
                 }
             }
             c if c.is_ascii_whitespace() => i += 1,
@@ -1094,6 +1100,7 @@ impl SplitBuilder {
                 }
                 None => unknown = true,
             },
+            Event::Length(_) => {}
         })
         .map_err(|message| TreeError::Newick { index, message })?;
         if unknown || seen != n {

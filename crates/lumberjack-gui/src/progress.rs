@@ -4,6 +4,8 @@
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use egui::RichText;
+
 /// Progress shared between a worker thread and the UI.
 pub struct TaskProgress {
     /// Fraction done, in millionths.
@@ -42,6 +44,10 @@ impl TaskProgress {
         self.done.load(Ordering::Relaxed) as f32 / 1e6
     }
 
+    pub fn stage(&self) -> u8 {
+        self.stage.load(Ordering::Relaxed)
+    }
+
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
@@ -74,4 +80,36 @@ pub fn fmt_duration(d: Duration) -> String {
         let m = (s / 60.0).floor();
         format!("{m:.0} min {:02.0} s", s - m * 60.0)
     }
+}
+
+/// A progress row: the stage, a bar with the percentage, time left, and a
+/// cancel button. Returns true when cancel was clicked.
+pub fn progress_row(ui: &mut egui::Ui, p: &TaskProgress, stage: &str, bar_width: f32) -> bool {
+    let mut cancel = false;
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::ProgressBar::new(p.fraction())
+                    .desired_width(bar_width)
+                    .show_percentage()
+                    .animate(!p.cancelled()),
+            );
+            if p.cancelled() {
+                ui.label(RichText::new("Stopping…").weak());
+            } else if ui
+                .button("Cancel")
+                .on_hover_text("Stop; nothing already shown is lost")
+                .clicked()
+            {
+                p.cancel();
+                cancel = true;
+            }
+        });
+        let time = match p.remaining() {
+            Some(left) => format!("about {} left", fmt_duration(left)),
+            None => fmt_duration(p.elapsed()),
+        };
+        ui.label(RichText::new(format!("{stage} · {time}")).weak());
+    });
+    cancel
 }

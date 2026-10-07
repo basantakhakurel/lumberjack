@@ -10,6 +10,7 @@ mod model;
 mod palette;
 mod plot_ui;
 mod progress;
+mod sumtree_ui;
 mod views;
 
 fn main() -> eframe::Result {

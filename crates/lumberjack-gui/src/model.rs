@@ -127,6 +127,8 @@ pub enum JobResult {
     /// A combined file was written (or failed).
     Exported(Result<String, String>),
     Rhat(Vec<(String, Convergence)>),
+    /// A summary tree; `Err(None)` when cancelled.
+    SummaryTree(Result<Box<lumberjack_core::sumtree::SummaryTree>, Option<String>>),
 }
 
 /// A run's inputs for the convergence check.
@@ -252,6 +254,11 @@ impl Jobs {
         path: PathBuf,
     ) {
         self.spawn(ctx, move || JobResult::Exported(job.run(&path)));
+    }
+
+    /// Summary tree (MCC, MAP or CCD) of tree files, read again from disk.
+    pub fn summary_tree(&mut self, ctx: &egui::Context, job: crate::sumtree_ui::Job) {
+        self.spawn(ctx, move || JobResult::SummaryTree(job.run().map(Box::new)));
     }
 
     pub fn restat(&mut self, ctx: &egui::Context, run: &mut Run) {

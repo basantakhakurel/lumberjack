@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 use lumberjack_core::convenience::{self, Settings};
 use lumberjack_core::diagnostics::convergence;
 use lumberjack_core::{Burnin, NumericSummary, TraceLog, TreeSample};
-use lumberjack_core::{combine, splitfreq, trees};
+use lumberjack_core::{combine, splitfreq, sumtree, trees};
 use rayon::prelude::*;
 
 /// `writeln!` into the output buffer; writing to a `String` cannot fail.
@@ -41,6 +41,35 @@ enum NumberingArg {
     Sample,
     Continuing,
     Original,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum TopologyArg {
+    /// MAP tree of the CCD0 (Berling, Bouckaert & Gavryushkin 2025)
+    Ccd0,
+    /// MAP tree of the CCD1 (Larget 2013)
+    Ccd1,
+    /// Maximum clade credibility tree
+    Mcc,
+    /// Most frequent sampled topology
+    Map,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum HeightsArg {
+    /// Common-ancestor heights (TreeAnnotator default)
+    Ca,
+    Mean,
+    Median,
+    /// Heights of the chosen sampled tree (mcc/map only)
+    Keep,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum RootingArg {
+    Auto,
+    Rooted,
+    Unrooted,
 }
 
 #[derive(Subcommand)]
@@ -138,6 +167,27 @@ enum Command {
         /// Combined trees, when both logs and tree files are given.
         #[arg(long)]
         trees_output: Option<PathBuf>,
+    },
+    /// Summary tree (CCD0/CCD1 MAP, MCC or MAP topology) with node heights
+    /// and BEAST-style annotations, as TreeAnnotator writes it.
+    SummaryTree {
+        /// Tree files (runs) to summarise together.
+        files: Vec<PathBuf>,
+        #[arg(short, long, value_enum, default_value_t = TopologyArg::Ccd0)]
+        topology: TopologyArg,
+        #[arg(long, value_enum, default_value_t = HeightsArg::Ca)]
+        heights: HeightsArg,
+        /// Burn-in as a percentage of each file's trees (rounded down, as TreeAnnotator does).
+        #[arg(short, long, default_value_t = 10)]
+        burnin: u32,
+        #[arg(long, value_enum, default_value_t = RootingArg::Auto)]
+        rooting: RootingArg,
+        /// Keep every Nth tree.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
+        thin: u64,
+        /// Output NEXUS file.
+        #[arg(short, long)]
+        output: PathBuf,
     },
     /// Split frequencies over time: in consecutive windows of trees and
     /// cumulatively, most variable splits first.
@@ -466,6 +516,61 @@ fn main() -> Result<()> {
                 replicate_column: !no_replicate,
             };
             run_combine(&files, burnin, &opts, &output, trees_output.as_deref())?;
+        }
+        Command::SummaryTree {
+            files,
+            topology,
+            heights,
+            burnin,
+            rooting,
+            thin,
+            output,
+        } => {
+            if files.is_empty() {
+                bail!("no input files given");
+            }
+            let opts = sumtree::Options {
+                topology: match topology {
+                    TopologyArg::Ccd0 => sumtree::TopologyMethod::Ccd0,
+                    TopologyArg::Ccd1 => sumtree::TopologyMethod::Ccd1,
+                    TopologyArg::Mcc => sumtree::TopologyMethod::Mcc,
+                    TopologyArg::Map => sumtree::TopologyMethod::Map,
+                },
+                heights: match heights {
+                    HeightsArg::Ca => sumtree::HeightMethod::CommonAncestor,
+                    HeightsArg::Mean => sumtree::HeightMethod::Mean,
+                    HeightsArg::Median => sumtree::HeightMethod::Median,
+                    HeightsArg::Keep => sumtree::HeightMethod::Keep,
+                },
+                rooting: match rooting {
+                    RootingArg::Auto => sumtree::Rooting::Auto,
+                    RootingArg::Rooted => sumtree::Rooting::Rooted,
+                    RootingArg::Unrooted => sumtree::Rooting::Unrooted,
+                },
+                burnin: f64::from(burnin) / 100.0,
+                thin: thin as usize,
+                ..Default::default()
+            };
+            let paths: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+            // Burn-in in trees per file: floor(percent · trees / 100), like TreeAnnotator.
+            let skips: Vec<usize> = paths
+                .par_iter()
+                .map(|p| {
+                    sumtree::count_trees(p)
+                        .map(|n| burnin as usize * n / 100)
+                        .with_context(|| format!("reading {}", p.display()))
+                })
+                .collect::<Result<_>>()?;
+            let tree = sumtree::summarize(&paths, &skips, &opts).map_err(anyhow::Error::msg)?;
+            let mut w = std::io::BufWriter::new(
+                std::fs::File::create(&output)
+                    .with_context(|| format!("creating {}", output.display()))?,
+            );
+            tree.write_nexus(&mut w)?;
+            for note in &tree.notes {
+                eprintln!("{note}");
+            }
+            eprintln!("written to {}", output.display());
         }
         Command::Splits {
             files,
