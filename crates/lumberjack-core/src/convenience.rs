@@ -74,8 +74,12 @@ pub fn ks_threshold(alpha: f64, ess: f64) -> f64 {
     c * (2.0 * ess / (ess * ess)).sqrt()
 }
 
-/// Two-sample Kolmogorov–Smirnov statistic D = sup |F₁ − F₂|.
+/// Two-sample Kolmogorov–Smirnov statistic D = sup |F₁ − F₂|; NaN if either
+/// sample contains NaN.
 pub fn ks_statistic(a: &[f64], b: &[f64]) -> f64 {
+    if a.iter().chain(b).any(|v| v.is_nan()) {
+        return f64::NAN;
+    }
     let a = crate::stats::sorted(a);
     let b = crate::stats::sorted(b);
     let (na, nb) = (a.len() as f64, b.len() as f64);
@@ -721,6 +725,53 @@ mod tests {
         assert_eq!(ks_statistic(&[1.0, 2.0], &[3.0, 4.0]), 1.0);
         // R: ks.test(c(1,2,3,4), c(3,4,5))$statistic == 0.5
         assert_eq!(ks_statistic(&[1.0, 2.0, 3.0, 4.0], &[3.0, 4.0, 5.0]), 0.5);
+    }
+
+    #[test]
+    fn ks_statistic_is_nan_when_a_sample_has_nan() {
+        let (clean, bad) = ([1.0, 2.0, 3.0], [1.0, f64::NAN, 3.0]);
+        assert!(ks_statistic(&bad, &bad).is_nan());
+        assert!(ks_statistic(&bad, &clean).is_nan());
+        assert!(ks_statistic(&clean, &bad).is_nan());
+        assert!(ks_statistic(&[-f64::NAN, 1.0], &clean).is_nan());
+        let inf = [f64::NEG_INFINITY, 1.0, f64::INFINITY];
+        assert_eq!(ks_statistic(&inf, &inf), 0.0);
+    }
+
+    /// 4,000 independent normal draws for `x`, with NaN at the given rows.
+    fn log_with_nan(seed: u64, rows: &[usize]) -> TraceLog {
+        let mut rng = crate::kde::tests::Lcg(seed);
+        let mut text = String::from("state\tx\n");
+        for i in 0..4000 {
+            let v = rng.normal();
+            let v = if rows.contains(&i) { f64::NAN } else { v };
+            text += &format!("{i}\t{v}\n");
+        }
+        TraceLog::parse(&text).unwrap()
+    }
+
+    #[test]
+    fn nan_after_burnin_fails_the_check() {
+        let clean = log_with_nan(1, &[]);
+        assert!(assess(&[&clean, &log_with_nan(2, &[])], &Settings::default()).converged());
+        // In the middle, where the burn-in windows do not look, and at the end.
+        for row in [2000, 3999] {
+            let bad = log_with_nan(2, &[row]);
+            for logs in [[&clean, &bad], [&bad, &bad]] {
+                let r = assess(&logs, &Settings::default());
+                assert!(!r.converged());
+                assert!(r.ess_failures().any(|(p, run)| p.name == "x" && run == 1));
+                assert_eq!(r.ks_failures().count(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn automatic_burnin_skips_nan_at_the_start() {
+        let (a, b) = (log_with_nan(1, &[0]), log_with_nan(2, &[0, 5]));
+        let r = assess(&[&a, &b], &Settings::default());
+        assert_eq!(r.burnin, 0.1);
+        assert!(r.converged());
     }
 
     #[test]
