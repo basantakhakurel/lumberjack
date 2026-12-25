@@ -34,6 +34,7 @@
 //!   frequency 0; [`Settings::splits_in_both_only`] restores the original behaviour.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use crate::ess::chain_ess;
@@ -346,11 +347,41 @@ impl Run<'_> {
             (None, None) => String::new(),
         }
     }
+
+    fn path(&self) -> &Path {
+        match (self.log, self.trees) {
+            (Some(l), _) => &l.path,
+            (None, Some(t)) => &t.path,
+            (None, None) => Path::new(""),
+        }
+    }
+}
+
+/// Name of each run, with its folder (or, if need be, its full path) where
+/// several runs have the same file name.
+fn run_names(runs: &[Run]) -> Vec<String> {
+    let mut names: Vec<String> = runs.iter().map(Run::name).collect();
+    let with_folder = |p: &Path| {
+        let folder = p.parent().and_then(Path::file_name);
+        let file = p.file_name().unwrap_or_default();
+        folder.map_or(PathBuf::from(file), |f| Path::new(f).join(file))
+    };
+    let full = |p: &Path| p.to_path_buf();
+    for label in [&with_folder as &dyn Fn(&Path) -> PathBuf, &full] {
+        let before = names.clone();
+        for (i, run) in runs.iter().enumerate() {
+            let path = run.path();
+            if before.iter().filter(|n| **n == before[i]).count() > 1 && path != Path::new("") {
+                names[i] = label(path).display().to_string();
+            }
+        }
+    }
+    names
 }
 
 /// File name without its last extension: `run_1.log` and `run_1.trees`
 /// both give `run_1`, MrBayes `x.run1.p` and `x.run1.t` both give `x.run1`.
-pub fn run_stem(path: &std::path::Path) -> String {
+pub fn run_stem(path: &Path) -> String {
     path.file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default()
@@ -360,31 +391,54 @@ pub fn run_stem(path: &std::path::Path) -> String {
 /// [`pair_by_stem`].
 pub type RunFiles = (Option<usize>, Option<usize>);
 
-/// Pair parameter logs with tree files by [`run_stem`]. With only one kind of
+/// The tree file belonging to each log, by [`run_stem`]: the one in the log's
+/// own folder or, failing that, one elsewhere if no other log or tree file has
+/// that name. `None` if there is no such file or the choice is ambiguous; a
+/// tree file is never given to two logs.
+pub fn match_trees(logs: &[&Path], trees: &[&Path]) -> Vec<Option<usize>> {
+    let folder = |p: &Path| {
+        let p = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        p.parent().map(Path::to_path_buf)
+    };
+    let stem_and_folder = |p: &&Path| (run_stem(p), folder(p));
+    let logs: Vec<_> = logs.iter().map(stem_and_folder).collect();
+    let trees: Vec<_> = trees.iter().map(stem_and_folder).collect();
+    logs.iter()
+        .map(|log| {
+            for same_folder in [true, false] {
+                let matches = |other: &(String, Option<PathBuf>)| {
+                    other.0 == log.0 && (!same_folder || other.1 == log.1)
+                };
+                let found: Vec<usize> = (0..trees.len()).filter(|&j| matches(&trees[j])).collect();
+                if let Some(&first) = found.first() {
+                    let rivals = logs.iter().filter(|l| matches(l)).count();
+                    return (found.len() == 1 && rivals == 1).then_some(first);
+                }
+            }
+            None
+        })
+        .collect()
+}
+
+/// Pair parameter logs with tree files by [`match_trees`]. With only one kind of
 /// file, each file is its own run. Returns `(log index, tree index)` per run,
 /// in the order the logs (or, without logs, the trees) were given.
-pub fn pair_by_stem(
-    logs: &[&std::path::Path],
-    trees: &[&std::path::Path],
-) -> Result<Vec<RunFiles>, String> {
+pub fn pair_by_stem(logs: &[&Path], trees: &[&Path]) -> Result<Vec<RunFiles>, String> {
     if trees.is_empty() {
         return Ok((0..logs.len()).map(|i| (Some(i), None)).collect());
     }
     if logs.is_empty() {
         return Ok((0..trees.len()).map(|i| (None, Some(i))).collect());
     }
-    let tree_stems: Vec<String> = trees.iter().map(|p| run_stem(p)).collect();
     let mut used = vec![false; trees.len()];
     let mut pairs = Vec::with_capacity(logs.len());
     let mut unmatched = Vec::new();
-    for (i, log) in logs.iter().enumerate() {
-        let stem = run_stem(log);
-        match tree_stems.iter().position(|t| *t == stem) {
-            Some(j) if !used[j] => {
-                used[j] = true;
-                pairs.push((Some(i), Some(j)));
-            }
-            _ => unmatched.push(log.display().to_string()),
+    for (i, tree) in match_trees(logs, trees).into_iter().enumerate() {
+        if let Some(j) = tree {
+            used[j] = true;
+            pairs.push((Some(i), Some(j)));
+        } else {
+            unmatched.push(logs[i].display().to_string());
         }
     }
     unmatched.extend(
@@ -398,7 +452,8 @@ pub fn pair_by_stem(
         Ok(pairs)
     } else {
         Err(format!(
-            "could not pair logs with tree files by name (e.g. run_1.log with run_1.trees): {}",
+            "could not pair logs with tree files: each log needs one tree file with the same name, \
+             in the same folder if several share it (e.g. run_1.log with run_1.trees): {}",
             unmatched.join(", ")
         ))
     }
@@ -500,7 +555,7 @@ pub fn assess_runs(runs: &[Run], settings: &Settings) -> Result<Report, String> 
         burnin_failed,
         min_ess: target,
         ks_threshold: ks_threshold(0.01, target),
-        run_names: runs.iter().map(Run::name).collect(),
+        run_names: run_names(runs),
         parameters,
         constant,
         trees: tree_report,
@@ -772,6 +827,67 @@ mod tests {
         let r = assess(&[&a, &b], &Settings::default());
         assert_eq!(r.burnin, 0.1);
         assert!(r.converged());
+    }
+
+    #[test]
+    fn trees_are_matched_by_folder_and_never_shared() {
+        let matched = |logs: &[&str], trees: &[&str]| {
+            let logs: Vec<&Path> = logs.iter().map(Path::new).collect();
+            let trees: Vec<&Path> = trees.iter().map(Path::new).collect();
+            match_trees(&logs, &trees)
+        };
+        let two = ["run1/beast.log", "run2/beast.log"];
+        // Same names in sibling folders, in any order.
+        assert_eq!(
+            matched(&two, &["run2/beast.trees", "run1/beast.trees"]),
+            [Some(1), Some(0)]
+        );
+        // The other run's file is no substitute for a missing one.
+        assert_eq!(matched(&two, &["run1/beast.trees"]), [Some(0), None]);
+        assert_eq!(
+            matched(&two, &["run1/beast.trees", "run3/beast.trees"]),
+            [Some(0), None]
+        );
+        assert_eq!(matched(&two, &["trees/beast.trees"]), [None, None]);
+        // Different names pair up wherever the files are.
+        assert_eq!(
+            matched(
+                &["logs/a.log", "logs/b.log"],
+                &["trees/b.trees", "trees/a.trees"]
+            ),
+            [Some(1), Some(0)]
+        );
+        assert_eq!(
+            matched(&["x.run1.p", "x.run2.p"], &["./x.run1.t", "x.run2.t"]),
+            [Some(0), Some(1)]
+        );
+        // Ambiguous: two candidates in one folder, or one log given twice.
+        assert_eq!(matched(&["a.log"], &["a.trees", "a.tre"]), [None]);
+        assert_eq!(matched(&["a.log", "a.log"], &["a.trees"]), [None, None]);
+    }
+
+    #[test]
+    fn same_named_runs_pair_and_are_told_apart() {
+        let paths = ["r1/b.log", "r2/b.log", "r1/b.trees", "r2/b.trees"].map(Path::new);
+        let pairs = pair_by_stem(&paths[..2], &paths[2..]).unwrap();
+        assert_eq!(pairs, [(Some(0), Some(0)), (Some(1), Some(1))]);
+        let e = pair_by_stem(&paths[..2], &paths[2..3]).unwrap_err();
+        assert!(e.ends_with("r2/b.log"), "{e}");
+
+        let logs = ["x/r1/b.log", "x/r2/b.log", "y/r2/b.log", "c.log"].map(|p| {
+            let mut log = log_with_nan(1, &[]);
+            log.path = p.into();
+            log.name = p.rsplit('/').next().unwrap().into();
+            log
+        });
+        let names = |n: usize| {
+            let refs: Vec<&TraceLog> = logs[..n].iter().chain(&logs[3..]).collect();
+            assess(&refs, &Settings::default()).run_names
+        };
+        assert_eq!(names(1), ["b.log", "c.log"]);
+        assert_eq!(names(2)[0].replace('\\', "/"), "r1/b.log");
+        let three: Vec<String> = names(3).iter().map(|n| n.replace('\\', "/")).collect();
+        assert_eq!(three, ["r1/b.log", "x/r2/b.log", "y/r2/b.log", "c.log"]);
     }
 
     #[test]

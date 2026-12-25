@@ -1,5 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use egui::{Color32, RichText};
 use egui_extras::{Column, TableBuilder};
@@ -439,25 +439,26 @@ impl App {
             return (runs, None);
         }
         let logs = self.active_runs();
-        let stems: Vec<String> = self
+        // Match among all loaded logs, so that a selected log cannot take the
+        // tree file of one that is not selected.
+        let log_paths: Vec<&Path> = self.runs.iter().map(|r| r.log.path.as_path()).collect();
+        let tree_paths: Vec<&Path> = self
             .tree_files
             .iter()
-            .map(|t| convenience::run_stem(&t.sample.path))
+            .map(|t| t.sample.path.as_path())
             .collect();
+        let matches = convenience::match_trees(&log_paths, &tree_paths);
         let paired: Vec<Option<&TreeFile>> = logs
             .iter()
             .map(|r| {
-                let stem = convenience::run_stem(&r.log.path);
-                stems
-                    .iter()
-                    .position(|s| *s == stem)
-                    .map(|i| &self.tree_files[i])
+                let i = self.runs.iter().position(|q| q.id == r.id)?;
+                matches[i].map(|j| &self.tree_files[j])
             })
             .collect();
         let all_paired = paired.iter().all(Option::is_some);
         let note = (!self.tree_files.is_empty() && !all_paired).then(|| {
             "Tree files are only used when every selected log has one with the same name \
-             (e.g. run_1.log and run_1.trees)."
+             (e.g. run_1.log and run_1.trees), in the same folder if several share that name."
                 .to_string()
         });
         let runs = logs

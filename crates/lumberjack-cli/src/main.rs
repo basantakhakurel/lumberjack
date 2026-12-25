@@ -89,7 +89,7 @@ enum Command {
     ///
     /// Accepts parameter logs, tree files, or both; a log and a tree file
     /// with the same name apart from the extension (run_1.log, run_1.trees)
-    /// form one run.
+    /// form one run. If runs share a name, each needs its own folder.
     Check {
         files: Vec<PathBuf>,
         /// Burn-in as a fraction of samples ("0.25" or "25%"); omitted = automatic.
@@ -143,7 +143,8 @@ enum Command {
     /// only the state is rewritten and a Replicate_ID column added.
     Combine {
         /// Parameter logs and/or tree files; a log and a tree file with the
-        /// same name apart from the extension form one run.
+        /// same name apart from the extension form one run. If runs share a
+        /// name, each needs its own folder.
         files: Vec<PathBuf>,
         /// sequential: run 1, then run 2, …; mixed: one sample from each run in turn.
         #[arg(short, long, value_enum, default_value_t = ModeArg::Sequential)]
